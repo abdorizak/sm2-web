@@ -39,12 +39,6 @@ export default function RootLayout({
       </head>
       <body suppressHydrationWarning>
         <div className="crt" aria-hidden="true" />
-        <div className="devbar">
-          🚧 sm2 is in active development — pre-release.{" "}
-          <a href="https://github.com/abdorizak/sm2" target="_blank" rel="noopener noreferrer">
-            follow on GitHub ↗
-          </a>
-        </div>
         {children}
       </body>
     </html>
