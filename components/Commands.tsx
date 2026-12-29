@@ -4,7 +4,7 @@ const GROUPS = [
   {
     label: "lifecycle",
     items: [
-      ["start", "run & supervise an app"],
+      ["start", "run an app or a script file"],
       ["stop", "stop one, all, or a namespace"],
       ["restart", "restart targets"],
       ["delete", "stop and forget"],
@@ -43,7 +43,7 @@ const TRIGGERS = [
   ["--restart", "always · on-failure · never"],
   ["--max-memory-restart", "recycle over a memory limit"],
   ["--watch", "reload on file change"],
-  ["--cron-restart", "restart on a schedule"],
+  ["--cron-restart", "restart or run on a schedule"],
   ["--instances", "run N copies"],
   ["--kill-timeout", "grace before SIGKILL"],
   ["--health", "restart when a probe keeps failing"],

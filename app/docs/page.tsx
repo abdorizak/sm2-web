@@ -15,6 +15,7 @@ const NAV: [string, string][] = [
   ["install", "Install"],
   ["quickstart", "Quick start"],
   ["languages", "Languages & runtimes"],
+  ["scripts", "Script files & jobs"],
   ["examples", "Examples"],
   ["pm2", "Migrating from pm2"],
   ["sys", "Server discovery"],
@@ -35,7 +36,8 @@ const NAV: [string, string][] = [
 ];
 
 const COMMANDS: [string, string][] = [
-  ["start <name>", "Start and supervise an app (see start flags below)."],
+  ["start <name> -- <command>", "Start and supervise an app (see start flags below)."],
+  ["start <script file>", "Run a script file; sm2 picks the program from its extension (see Script files & jobs)."],
   ["stop <name|all>", "Stop one app, all apps, or a --namespace."],
   ["restart <name|all>", "Restart targets. Alias: reload. --update-env re-reads the shell env."],
   ["delete <name|all>", "Stop and remove from the list. Aliases: del, rm."],
@@ -62,6 +64,8 @@ const COMMANDS: [string, string][] = [
 
 const FLAGS: [string, string][] = [
   ["-- <command…>", "The command to run, passed after --. e.g. -- npm run start"],
+  ["--name <name>", "App name. Default: the first argument, or a script's file name without its extension."],
+  ["--interpreter <program>", "Program that runs a script file. Default: by extension. none runs the file directly."],
   ["--cmd <shell>", "Optional: a shell one-liner instead of -- (for pipes / &&)."],
   ["--dir, --cwd <path>", "Working directory (default: where you ran sm2)."],
   ["-e, --env KEY=VALUE", "Environment variable (repeatable). Wins over --env-file."],
@@ -72,14 +76,14 @@ const FLAGS: [string, string][] = [
   ["-i, --instances <n>", "Launch N copies as <name>-0 … <name>-(N-1)."],
   ["--namespace <ns>", "Group the app for bulk targeting."],
   ["--no-autorestart", "Never restart automatically (= --restart never)."],
-  ["--no-autostart", "Register the app without starting it."],
+  ["--no-autostart", "Register the app without starting it. With --cron-restart, its first run is at the scheduled time."],
   ["--kill-timeout <dur>", "Grace before SIGKILL, e.g. 10s. Default: 5s."],
   ["--restart-delay <dur>", "Fixed delay between restarts, e.g. 500ms."],
   ["--exp-backoff-restart-delay <dur>", "Exponential backoff base (capped at 30s)."],
   ["--max-memory-restart <size>", "Restart over a memory limit, e.g. 150M, 1G."],
   ["--watch", "Restart when files change."],
   ["--ignore-watch <frag>", "Path fragment to ignore while watching (repeatable)."],
-  ["--cron-restart <expr>", "Restart on a 5-field cron schedule."],
+  ["--cron-restart <expr>", "Run on a 5-field cron schedule: restarts a running app, or runs a finished one again."],
   ["--health <check>", "Health check: http(s)://URL, tcp://host:port, or a shell command."],
   ["--health-interval <dur>", "Time between checks. Default: 30s."],
   ["--health-timeout <dur>", "Time one check may take. Default: 5s."],
@@ -122,7 +126,7 @@ const APP_KEYS: string[][] = [
   ["watch", "false", "--watch", "Restart when a file changes."],
   ["watch_paths", "directory", "—", "What to watch (a list, relative to the config file)."],
   ["ignore_watch", "—", "--ignore-watch", "Path fragments to skip. .git, node_modules, __pycache__ are always skipped."],
-  ["cron_restart", "—", "--cron-restart", "Restart on a 5-field cron schedule, e.g. \"0 3 * * *\"."],
+  ["cron_restart", "—", "--cron-restart", "Run on a 5-field cron schedule, e.g. \"0 3 * * *\": restarts a running app, or runs a finished one again."],
   ["health_check.http · .tcp · .command", "—", "--health", "One probe: a URL (healthy below HTTP 400), host:port (accepts a connection), or a command (exit 0)."],
   ["health_check.interval · .timeout · .retries", "30s · 5s · 3", "--health-interval · --health-timeout · --health-retries", "Override the health: defaults for this app."],
   ["no_autostart", "false", "--no-autostart", "Register the app but don't start it."],
@@ -183,12 +187,24 @@ const SYS_TYPES: [string, string][] = [
   ["FAILED (status)", "Failed units, crashed or unhealthy containers, failed sm2 apps, with how long ago they failed. Always shown, always last, below a separator."],
 ];
 
+const INTERPRETERS: [string, string][] = [
+  [".js · .cjs · .mjs", "node"],
+  [".ts · .tsx", "npx ts-node"],
+  [".py", "python3"],
+  [".sh", "bash"],
+  [".rb", "ruby"],
+  [".php", "php"],
+  [".pl", "perl"],
+  [".coffee", "coffee"],
+];
+
 // [embed color, event name, when it fires] — colors mirror the Discord embeds.
 const EVENTS: [string, string, string][] = [
   ["#57F287", "started", "An app launched — via start, resurrect, or config reload."],
   ["#FEE75C", "restarted", "sm2 brought an app back: auto-restart after an exit (with the attempt count), a manual restart, or a memory / watch / cron / failed health check trigger (the reason is in the message)."],
   ["#99AAB5", "stopped", "An app was stopped deliberately and exited cleanly."],
-  ["#ED4245", "crashed", "An app is down and sm2 will not restart it: the policy forbids it, the retry limit is exhausted, or the relaunch itself failed."],
+  ["#57F287", "completed", "A script finished successfully (exit 0) and won't be restarted. The message says how long it ran."],
+  ["#ED4245", "crashed", "An app failed and sm2 will not restart it: the policy forbids it, the retry limit is exhausted, or the relaunch itself failed."],
   ["#5865F2", "log rotated", "A log file crossed its size limit and was rotated (see Log rotation)."],
   ["#E67E22", "disk space low", "Free disk space dropped below your threshold (see Disk-space alerts). Repeats every 6h while it stays low."],
   ["#57F287", "disk space recovered", "Free space climbed back above the threshold (plus a small margin, so it can't flap)."],
@@ -466,13 +482,61 @@ export default function DocsPage() {
             />
           </section>
 
+          <section id="scripts" className={styles.section}>
+            <h2><span className={styles.hash}>#</span>Script files &amp; jobs</h2>
+            <p>
+              Point <code className="tok">sm2 start</code> at a file and it works out the rest: the
+              name comes from the file, and the program that runs it from the extension.
+            </p>
+            <Shell
+              lines={[
+                "sm2 start app.js                     # named \"app\", runs: node app.js",
+                "sm2 start worker.py --name jobs      # choose the name",
+                "sm2 start backup.sh -- --full        # arguments go after --",
+                "sm2 start app.js --interpreter /opt/node24/bin/node",
+                "sm2 start ./my-binary                # executables run directly",
+              ]}
+            />
+            <Table head={["Extension", "Runs with"]} rows={INTERPRETERS} />
+            <p>
+              Any other file must be executable (<code className="tok">chmod +x</code>), or be given an{" "}
+              <code className="tok">--interpreter</code>. For a pm2 ecosystem file, use{" "}
+              <a href="#pm2"><code className="tok">sm2 import</code></a>.
+            </p>
+            <h3>Scripts that finish</h3>
+            <p>
+              A script that exits with code 0 shows as <code className="tok">COMPLETED</code>. sm2
+              doesn&apos;t restart it (unless you use{" "}
+              <code className="tok">--restart always</code>), and doesn&apos;t run it again when the
+              agent restarts or you reload an unchanged config, so a migration runs once. Run it again
+              yourself with <code className="tok">sm2 restart &lt;name&gt;</code>. A script that exits
+              with an error is retried under its restart policy; add{" "}
+              <code className="tok">--max-retries</code> to limit that.
+            </p>
+            <h3>Scheduled jobs</h3>
+            <p>
+              Add <code className="tok">--cron-restart</code> to run a script on a schedule, in the
+              server&apos;s time zone. It runs once right away; add{" "}
+              <code className="tok">--no-autostart</code> to wait for the first scheduled time:
+            </p>
+            <Shell
+              lines={[
+                'sm2 start ./report.sh --no-autostart --max-retries 3 --cron-restart "0 3 * * *"',
+              ]}
+            />
+            <p>
+              If a run is still going when the next one is due, it is stopped and started again, so
+              leave enough time between runs.
+            </p>
+          </section>
+
           <section id="examples" className={styles.section}>
             <h2><span className={styles.hash}>#</span>Examples</h2>
             <p>
               A cookbook of real commands to lift straight into your terminal. One rule holds
               everywhere, and it&apos;s the only syntax worth memorizing: sm2&apos;s own flags go{" "}
-              <strong>before</strong> <code className="tok">--</code>, and the program to run goes{" "}
-              <strong>after</strong> it.
+              <strong>before</strong> <code className="tok">--</code>, and the program to run (or a
+              script file&apos;s arguments) goes <strong>after</strong> it.
             </p>
 
             <Recipe
@@ -567,7 +631,7 @@ environment = { PORT = "3001" }`}
               lines={[
                 "sm2 start dev --watch -- npm run dev                       # on file change",
                 "sm2 start dev --watch --ignore-watch node_modules -- npm run dev",
-                'sm2 start nightly --cron-restart "0 3 * * *" -- ./report.sh  # 3am daily',
+                'sm2 start ./report.sh --cron-restart "0 3 * * *"           # now, then 3am daily',
                 "sm2 start svc --max-memory-restart 300M -- ./svc           # over 300MB",
               ]}
             />
@@ -745,6 +809,13 @@ apps:
                 <strong>Logs live in one place:</strong>{" "}
                 <code className="tok">~/.sm2/logs/&lt;name&gt;.stdout.log</code> and{" "}
                 <code className="tok">.stderr.log</code>. Use <code className="tok">sm2 logs &lt;name&gt; -f</code>.
+              </li>
+              <li>
+                <strong>Script files work the same way:</strong>{" "}
+                <code className="tok">pm2 start app.js --name web</code> →{" "}
+                <code className="tok">sm2 start app.js --name web</code>, and{" "}
+                <code className="tok">pm2 start npm --name web -- start</code> →{" "}
+                <code className="tok">sm2 start npm --name web -- start</code>.
               </li>
               <li>
                 <strong>Commands map one to one:</strong> <code className="tok">pm2 ls</code> →{" "}
@@ -1180,6 +1251,8 @@ health:          # defaults for every app
               <code className="tok">--cron-restart &quot;0 3 * * *&quot;</code> recycles on a 5-field
               schedule (minute, hour, day-of-month, month, day-of-week) with{" "}
               <code className="tok">*</code>, ranges, lists and <code className="tok">*/step</code>.
+              If the app has finished or failed by then, it is run again, which makes this the way to{" "}
+              <a href="#scripts">schedule a script</a>. An app you stopped stays stopped.
             </p>
           </section>
 
@@ -1341,9 +1414,10 @@ health:          # defaults for every app
               <strong>recovery is already done</strong> — the message includes the attempt
               number so a crash-loop is visible at a glance.{" "}
               <code className="tok">crashed</code> means the app is <strong>down and staying
-              down</strong>: the restart policy said no (<code className="tok">never</code>, or{" "}
-              <code className="tok">on-failure</code> after a clean exit), the retry limit ran
-              out, or the relaunch itself failed. A red message is the one that needs a human.
+              down</strong>: it failed and the restart policy is <code className="tok">never</code>, the
+              retry limit ran out, or the relaunch itself failed. A red message is the one that
+              needs a human. A script that simply finishes is{" "}
+              <code className="tok">completed</code>, not crashed.
             </p>
 
             <h3>Delivery you can trust</h3>
@@ -1464,7 +1538,7 @@ health:          # defaults for every app
               script is. On a terminal, <code className="tok">status</code> prints a colored box —
               columns: <code className="tok">id · name · namespace · version · mode · pid · uptime ·
               ↺ · status · cpu · mem · user · watching</code> (RUNNING green, FAILED red,
-              RESTARTING yellow, STOPPED dim). When piped it falls back to plain tab-separated
+              RESTARTING yellow, COMPLETED cyan, STOPPED dim). When piped it falls back to plain tab-separated
               text, so <code className="tok">grep</code> and <code className="tok">awk</code> keep
               working.
             </p>
