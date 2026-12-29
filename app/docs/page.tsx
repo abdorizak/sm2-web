@@ -26,6 +26,7 @@ const NAV: [string, string][] = [
   ["health", "Health checks"],
   ["triggers", "Restart triggers"],
   ["persistence", "Persistence & boot"],
+  ["agent", "The agent"],
   ["files", "Files & variables"],
   ["notifications", "Notifications"],
   ["disk", "Disk-space alerts"],
@@ -54,7 +55,7 @@ const COMMANDS: [string, string][] = [
   ["startup", "Generate a launchd/systemd boot service."],
   ["unstartup", "Remove the boot service."],
   ["ping", "Check the agent is up (starts it if not)."],
-  ["kill", "Stop the agent and every managed app."],
+  ["kill", "Stop the agent and every managed app, and wait until they have exited. The next command brings the apps back."],
   ["update", "Update sm2 to the latest release. --check to only check."],
   ["version", "Print the sm2 version."],
 ];
@@ -392,7 +393,7 @@ export default function DocsPage() {
               <li>
                 <strong>The agent spawns it via the shell.</strong> Your line runs as{" "}
                 <code className="tok">sh -c &quot;…&quot;</code> in that working directory, with an
-                environment built from the agent&apos;s base env plus your overrides.
+                environment built from the shell you started it from plus your overrides.
               </li>
               <li>
                 <strong>It gets its own process group.</strong> Whatever your command spawns —{" "}
@@ -425,13 +426,14 @@ export default function DocsPage() {
                 real. Every server has a foreground mode; use it and let sm2 do the daemonizing.
               </li>
               <li>
-                <strong>2. The interpreter must be on the agent&apos;s PATH.</strong> sm2
-                doesn&apos;t bundle Node or Python — your server provides them, and the agent
-                inherits the environment it was <em>first started</em> with, not your current
-                shell profile. Version managers (nvm, pyenv, rbenv) load their shims in{" "}
-                <em>interactive</em> shells, so the agent may not see them. If your shell finds{" "}
-                <code className="tok">node</code> but sm2 says &quot;command not found&quot;, give
-                it the absolute path (<code className="tok">which node</code> tells you), e.g.{" "}
+                <strong>2. The interpreter must be on your PATH when you start the app.</strong>{" "}
+                sm2 doesn&apos;t bundle Node or Python — your server provides them. An app
+                inherits the environment of the shell that ran{" "}
+                <code className="tok">sm2 start</code>, and keeps it across restarts and reboots.
+                Version managers (nvm, pyenv, rbenv) usually load only in{" "}
+                <em>interactive</em> shells, so a deploy script or CI job may not have them. If sm2
+                says &quot;command not found&quot;, give it the absolute path
+                (<code className="tok">which node</code> tells you), e.g.{" "}
                 <code className="tok">sm2 start web -- /home/deploy/.nvm/versions/node/v22.2.0/bin/node server.js</code>{" "}
                 — or refresh a running app&apos;s env with{" "}
                 <code className="tok">sm2 restart web --update-env</code>.
@@ -917,6 +919,14 @@ load 0.42 (4 cpus) · mem 2.9GB / 7.6GB (38%) · disk 41% used
               typo can&apos;t be silently ignored. Every key is listed in the{" "}
               <a href="#config-reference">config reference</a>.
             </p>
+            <p>
+              <strong>Two rules worth knowing.</strong> The file is the whole truth: reload also
+              removes apps you started by hand that aren&apos;t in it. And a project&apos;s config is
+              applied only when you run <code className="tok">config reload</code> — standing in its
+              folder and running another command never starts anything. The one file the agent
+              loads by itself at startup is <code className="tok">~/.sm2/sm2.yaml</code> (or{" "}
+              <code className="tok">.toml</code>).
+            </p>
             <Code>
 {`agent:
   name: production
@@ -1002,7 +1012,7 @@ interval = "30s"`}
               before it, so the values you set explicitly always win:
             </p>
             <Code>
-{`1. base         the agent's environment (or your shell, with --update-env),
+{`1. base         the shell you ran start / config reload from,
                 minus anything filter_env drops
 2. env files    env_file / --env-file, in order (later files win)
 3. instance     NODE_APP_INSTANCE and SM2_INSTANCE = 0, 1, … (+ instance_var)
@@ -1053,11 +1063,12 @@ interval = "30s"`}
             </ul>
             <h3>Reload</h3>
             <p>
-              The base is captured when the background agent first starts. That has a
-              practical consequence: if you <code className="tok">export FOO=bar</code> in your
-              shell and then run a plain <code className="tok">sm2 restart</code>, the app{" "}
-              <em>won&apos;t</em> see <code className="tok">FOO</code> — the agent&apos;s
-              environment is older than your shell. Two ways to refresh:
+              The base is captured from your shell when the app starts, and saved so the app
+              comes back with the same environment after a crash or reboot. If you later{" "}
+              <code className="tok">export FOO=bar</code> and run a plain{" "}
+              <code className="tok">sm2 restart</code>, the app <em>won&apos;t</em> see{" "}
+              <code className="tok">FOO</code> — it keeps the environment it was started with.
+              Ways to refresh:
             </p>
             <Table
               head={["You want to…", "Do this"]}
@@ -1073,6 +1084,12 @@ interval = "30s"`}
               that changed. <code className="tok">--update-env</code> sends your shell&apos;s live
               environment to the agent, which uses it as the new base on relaunch (your explicit
               config/<code className="tok">-e</code> values still take precedence).
+            </p>
+            <p>
+              <strong>Where it is stored:</strong> the saved environment lives in{" "}
+              <code className="tok">~/.sm2/state.json</code> and{" "}
+              <code className="tok">dump.json</code>. They can contain secrets from your shell, so
+              sm2 makes them readable only by you — keep them out of backups you share.
             </p>
             <p>
               <strong>One honest caveat:</strong> <code className="tok">reload</code> is an alias
@@ -1188,6 +1205,45 @@ health:          # defaults for every app
               <span className={styles.prompt}>$ </span>sm2 startup{"    "}<span className={styles.cmt}># prints the enable command</span>{"\n"}
               <span className={styles.prompt}>$ </span>sm2 resurrect{"  "}<span className={styles.cmt}># restore on demand</span>
             </Code>
+            <p>
+              <strong>On Linux</strong>, a systemd <em>user</em> service starts when you log in, not
+              at boot. To start it at boot, enable lingering for your user once:
+            </p>
+            <Code copy="sudo loginctl enable-linger $USER">
+              <span className={styles.prompt}>$ </span>sudo loginctl enable-linger $USER
+            </Code>
+          </section>
+
+          <section id="agent" className={styles.section}>
+            <h2><span className={styles.hash}>#</span>The agent</h2>
+            <p>
+              The agent is the background process that owns your apps. You never start it
+              yourself: any command that needs it does. What it guarantees:
+            </p>
+            <ul className={styles.list}>
+              <li>
+                <strong>One per user.</strong> It holds a lock on{" "}
+                <code className="tok">~/.sm2/agent.lock</code> for as long as it lives, so commands
+                run at the same moment still share a single agent.
+              </li>
+              <li>
+                <strong>No duplicates after a crash.</strong> If the agent is killed outright, its
+                apps keep running without a supervisor. The next agent stops those leftovers,
+                then relaunches the apps. It checks each process&apos;s identity first, so a reused
+                pid is never touched.
+              </li>
+              <li>
+                <strong><code className="tok">sm2 kill</code> means stopped.</strong> It returns once
+                the agent and its apps have exited, which can take as long as your longest{" "}
+                <code className="tok">--kill-timeout</code>. The process list is kept, so the next
+                command brings the apps back; use <code className="tok">sm2 delete</code> to remove
+                them for good.
+              </li>
+            </ul>
+            <p>
+              Its own log is <code className="tok">~/.sm2/logs/agent.log</code> — look there first if
+              a command says the agent did not become ready.
+            </p>
           </section>
 
           <section id="files" className={styles.section}>
@@ -1202,13 +1258,15 @@ health:          # defaults for every app
               rows={[
                 ["sm2.sock", "The socket the CLI uses to talk to the agent."],
                 ["agent.pid", "The running agent's PID."],
-                ["state.json", "The live app list, auto-saved on every change, so the agent brings apps back if it restarts."],
+                ["agent.lock", "Held by the agent while it runs, so there is only ever one."],
+                ["running.json", "Live process ids, used to clean up after an agent crash."],
+                ["state.json", "The live app list and each app's environment, auto-saved on every change, so the agent brings apps back if it restarts (mode 0600)."],
                 ["dump.json", "Written by sm2 save, read by sm2 resurrect and the boot service."],
                 ["notify.json", "Notification settings from sm2 notify (mode 0600: it holds the webhook)."],
                 ["logrotate.json · disk.json", "Settings from sm2 set logs.* and disk.*."],
                 ["logs/<name>.stdout.log · .stderr.log", "Each app's output."],
                 ["logs/agent.log", "The agent's own log. Look here if something about sm2 itself misbehaves."],
-                ["sm2.yaml · sm2.toml", "Optional. Used when no config is found in the current folder."],
+                ["sm2.yaml · sm2.toml", "Optional. Loaded when the agent starts, and used by config commands when the current folder has no config."],
               ]}
             />
             <Table
@@ -1252,7 +1310,10 @@ health:          # defaults for every app
     enabled: true
     webhook: "https://discord.com/api/webhooks/…"`}
             </Code>
-            <p>Whichever you set last wins.</p>
+            <p>
+              Whichever you set last wins. A config with no{" "}
+              <code className="tok">notifications</code> section leaves your current settings alone.
+            </p>
 
             <h3>Every event, and exactly when it fires</h3>
             <table className={styles.table}>
